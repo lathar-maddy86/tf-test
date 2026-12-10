@@ -19,6 +19,13 @@ Rules for any Claude Code session in this repository. `BRIEF.md` is the full spe
 - Stop at each checkpoint in `BRIEF.md` and summarise what was built, what was run and what passed.
 - If something in the brief is wrong, out of date or impossible, say so instead of working around it.
 
+## Decisions that override BRIEF.md
+
+- **Terraform is locked at exactly 1.8.0** (owner's choice, 2026-12-10). Use `required_version = "1.8.0"` everywhere and 1.8.0 in CI.
+- Because 1.8 has no `use_lockfile`, state locking uses the DynamoDB table `<project>-tflock` (`dynamodb_table` in the S3 backend), not S3 lock files.
+- `terraform test` runs use `command = plan` (on 1.8, apply-test clean-up fails on `prevent_destroy`).
+- Each brief phase is its own branch and pull request; the owner merges before the next phase starts.
+
 ## Layout
 
 - `bootstrap/` – applied once by hand (state bucket, GitHub OIDC provider, plan and apply roles).

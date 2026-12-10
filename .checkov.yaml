@@ -9,3 +9,4 @@ skip-check:
   - CKV_AWS_18   # State bucket access logging: needs a second log bucket; CloudTrail already records API access in this sandbox.
   - CKV_AWS_144  # State bucket cross-region replication: a single-region sandbox; versioning covers accidental overwrite or delete.
   - CKV2_AWS_62  # State bucket event notifications: nothing consumes them in this sandbox.
+  - CKV_AWS_119  # Lock table customer managed KMS key: items hold only lock IDs and a state checksum, no state; the AWS managed key encrypts them.

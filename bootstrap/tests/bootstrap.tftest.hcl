@@ -1,4 +1,6 @@
 # Unit tests for bootstrap/. mock_provider means no AWS account is needed.
+# Every run uses command = plan: on Terraform 1.8 an apply run's clean-up
+# would try to destroy the prevent_destroy resources and fail the suite.
 # The IAM policy documents are checked through their statement blocks, which
 # hold the configured values even though the rendered JSON is mocked.
 
@@ -36,7 +38,7 @@ variables {
 }
 
 run "state_bucket_is_locked_down" {
-  command = apply
+  command = plan
 
   assert {
     condition     = aws_s3_bucket.state.bucket == "pairing-demo-tfstate-123456789012"
@@ -78,7 +80,7 @@ run "state_bucket_is_locked_down" {
 }
 
 run "creates_oidc_provider_by_default" {
-  command = apply
+  command = plan
 
   assert {
     condition     = length(aws_iam_openid_connect_provider.github) == 1
@@ -95,7 +97,7 @@ run "creates_oidc_provider_by_default" {
 }
 
 run "reuses_existing_oidc_provider" {
-  command = apply
+  command = plan
 
   variables {
     existing_oidc_provider_arn = "arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com"
@@ -113,7 +115,7 @@ run "reuses_existing_oidc_provider" {
 }
 
 run "plan_role_trust_is_pull_requests_and_main" {
-  command = apply
+  command = plan
 
   assert {
     condition = toset(flatten([
@@ -141,25 +143,40 @@ run "plan_role_trust_is_pull_requests_and_main" {
   }
 }
 
-run "plan_role_only_writes_the_lock_file" {
-  command = apply
+run "plan_role_only_writes_the_lock" {
+  command = plan
 
   assert {
-    condition = alltrue(flatten([
+    condition = !anytrue(flatten([
       for s in data.aws_iam_policy_document.plan.statement : [
-        for r in s.resources : endswith(r, "/infra/terraform.tfstate.tflock")
-      ] if length(setintersection(toset(s.actions), toset(["s3:PutObject", "s3:DeleteObject"]))) > 0
+        for a in s.actions : startswith(a, "s3:") && !contains(["s3:ListBucket", "s3:GetObject"], a)
+      ]
     ]))
-    error_message = "The plan role may only put or delete the state lock file."
+    error_message = "The plan role must not write anything to S3."
   }
 
   assert {
     condition = alltrue(flatten([
       for s in data.aws_iam_policy_document.plan.statement : [
-        for a in s.actions : contains(["s3:ListBucket", "s3:GetObject", "s3:PutObject", "s3:DeleteObject", "ssm:GetParameters"], a)
+        for a in s.actions : contains(["s3:ListBucket", "s3:GetObject", "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:DeleteItem", "ssm:GetParameters"], a)
       ]
     ]))
-    error_message = "The plan role's inline policy must hold only state access and the AMI parameter lookup."
+    error_message = "The plan role's inline policy must hold only state read, the lock items and the AMI parameter lookup."
+  }
+
+  assert {
+    condition = alltrue([
+      for s in data.aws_iam_policy_document.plan.statement :
+      anytrue([
+        for c in s.condition :
+        c.test == "ForAllValues:StringEquals" && c.variable == "dynamodb:LeadingKeys" && toset(c.values) == toset([
+          "pairing-demo-tfstate-123456789012/infra/terraform.tfstate",
+          "pairing-demo-tfstate-123456789012/infra/terraform.tfstate-md5",
+        ])
+      ])
+      if anytrue([for a in s.actions : startswith(a, "dynamodb:")])
+    ])
+    error_message = "The plan role may only touch the infra state's lock and checksum items."
   }
 
   assert {
@@ -168,8 +185,36 @@ run "plan_role_only_writes_the_lock_file" {
   }
 }
 
+run "lock_table_is_protected" {
+  command = plan
+
+  assert {
+    condition     = aws_dynamodb_table.lock.name == "pairing-demo-tflock" && aws_dynamodb_table.lock.hash_key == "LockID"
+    error_message = "The lock table must be <project>-tflock with the LockID hash key the S3 backend expects."
+  }
+
+  assert {
+    condition     = one([for a in aws_dynamodb_table.lock.attribute : a.type if a.name == "LockID"]) == "S"
+    error_message = "LockID must be a string attribute."
+  }
+
+  assert {
+    condition     = aws_dynamodb_table.lock.billing_mode == "PAY_PER_REQUEST"
+    error_message = "The lock table must be on-demand (no idle cost)."
+  }
+
+  assert {
+    condition = (
+      aws_dynamodb_table.lock.deletion_protection_enabled &&
+      aws_dynamodb_table.lock.server_side_encryption[0].enabled &&
+      aws_dynamodb_table.lock.point_in_time_recovery[0].enabled
+    )
+    error_message = "The lock table needs deletion protection, encryption and point-in-time recovery."
+  }
+}
+
 run "apply_role_trust_is_production_environment_only" {
-  command = apply
+  command = plan
 
   assert {
     condition = toset(flatten([
@@ -187,7 +232,7 @@ run "apply_role_trust_is_production_environment_only" {
 }
 
 run "apply_role_is_least_privilege" {
-  command = apply
+  command = plan
 
   assert {
     condition     = aws_iam_role_policy_attachment.apply_readonly.policy_arn == "arn:aws:iam::aws:policy/ReadOnlyAccess"
@@ -237,6 +282,32 @@ run "apply_role_is_least_privilege" {
       if contains(s.actions, "iam:CreateServiceLinkedRole")
     ])
     error_message = "Service-linked role creation must be limited to Elastic Load Balancing."
+  }
+}
+
+run "apply_role_state_access_is_scoped" {
+  command = plan
+
+  assert {
+    condition = alltrue([
+      for s in data.aws_iam_policy_document.apply.statement :
+      anytrue([
+        for c in s.condition :
+        c.test == "ForAllValues:StringEquals" && c.variable == "dynamodb:LeadingKeys" && toset(c.values) == toset([
+          "pairing-demo-tfstate-123456789012/infra/terraform.tfstate",
+          "pairing-demo-tfstate-123456789012/infra/terraform.tfstate-md5",
+        ])
+      ])
+      if anytrue([for a in s.actions : startswith(a, "dynamodb:")])
+    ])
+    error_message = "The apply role may only touch the infra state's lock and checksum items."
+  }
+
+  assert {
+    condition = !anytrue(flatten([
+      for s in data.aws_iam_policy_document.apply.statement : [for a in s.actions : a == "s3:DeleteObject" || a == "dynamodb:*"]
+    ]))
+    error_message = "The apply role must not delete state objects or hold dynamodb:*."
   }
 }
 
