@@ -28,16 +28,3 @@ output "gh_variable_commands" {
     gh variable set AWS_ACCOUNT_ID  --repo ${var.github_repository} --body "${var.account_id}"
   EOT
 }
-
-output "backend_migration_snippet" {
-  description = "Backend block to add to bootstrap/versions.tf before running terraform init -migrate-state."
-  value       = <<-EOT
-    backend "s3" {
-      bucket       = "${aws_s3_bucket.state.bucket}"
-      key          = "bootstrap/terraform.tfstate"
-      region       = "${var.region}"
-      encrypt      = true
-      use_lockfile = true
-    }
-  EOT
-}

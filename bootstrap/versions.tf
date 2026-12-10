@@ -8,6 +8,6 @@ terraform {
     }
   }
 
-  # First apply uses local state. Afterwards, migrate it into the new bucket:
-  # see "Migrate the bootstrap state" in the README.
+  # The first apply uses local state. Afterwards, copy backend.tf.example to
+  # backend.tf and migrate the state into the new bucket: see README.md.
 }
