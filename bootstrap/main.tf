@@ -1,0 +1,99 @@
+locals {
+  bucket_name   = "${var.project_name}-tfstate-${var.account_id}"
+  oidc_url      = "token.actions.githubusercontent.com"
+  lock_key      = "${var.state_key}.tflock"
+  al2023_params = "arn:aws:ssm:${var.region}::parameter/aws/service/ami-amazon-linux-latest/*"
+
+  oidc_provider_arn = coalesce(var.existing_oidc_provider_arn, one(aws_iam_openid_connect_provider.github[*].arn))
+}
+
+# ---------------------------------------------------------------------------
+# Terraform state bucket
+# ---------------------------------------------------------------------------
+
+resource "aws_s3_bucket" "state" {
+  bucket = local.bucket_name
+
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
+resource "aws_s3_bucket_versioning" "state" {
+  bucket = aws_s3_bucket.state.id
+
+  versioning_configuration {
+    status = "Enabled"
+  }
+}
+
+# SSE-KMS with the AWS managed key (aws/s3).
+resource "aws_s3_bucket_server_side_encryption_configuration" "state" {
+  bucket = aws_s3_bucket.state.id
+
+  rule {
+    apply_server_side_encryption_by_default {
+      sse_algorithm = "aws:kms"
+    }
+    bucket_key_enabled = true
+  }
+}
+
+resource "aws_s3_bucket_public_access_block" "state" {
+  bucket = aws_s3_bucket.state.id
+
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+resource "aws_s3_bucket_ownership_controls" "state" {
+  bucket = aws_s3_bucket.state.id
+
+  rule {
+    object_ownership = "BucketOwnerEnforced"
+  }
+}
+
+data "aws_iam_policy_document" "state_bucket" {
+  statement {
+    sid     = "DenyInsecureTransport"
+    effect  = "Deny"
+    actions = ["s3:*"]
+    resources = [
+      aws_s3_bucket.state.arn,
+      "${aws_s3_bucket.state.arn}/*",
+    ]
+
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+
+    condition {
+      test     = "Bool"
+      variable = "aws:SecureTransport"
+      values   = ["false"]
+    }
+  }
+}
+
+resource "aws_s3_bucket_policy" "state" {
+  bucket = aws_s3_bucket.state.id
+  policy = data.aws_iam_policy_document.state_bucket.json
+
+  depends_on = [aws_s3_bucket_public_access_block.state]
+}
+
+# ---------------------------------------------------------------------------
+# GitHub OIDC provider
+# ---------------------------------------------------------------------------
+
+resource "aws_iam_openid_connect_provider" "github" {
+  count = var.existing_oidc_provider_arn == null ? 1 : 0
+
+  url            = "https://${local.oidc_url}"
+  client_id_list = ["sts.amazonaws.com"]
+  # No thumbprint_list: AWS validates GitHub's certificate itself.
+}
