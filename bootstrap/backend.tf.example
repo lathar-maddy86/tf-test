@@ -1,0 +1,11 @@
+# Copy to backend.tf AFTER the first apply, then run (see README.md):
+#   terraform init -migrate-state -backend-config="bucket=<state_bucket_name output>"
+# The bucket name is passed at init time so no account ID is committed.
+terraform {
+  backend "s3" {
+    key          = "bootstrap/terraform.tfstate"
+    region       = "eu-west-2"
+    encrypt      = true
+    use_lockfile = true
+  }
+}

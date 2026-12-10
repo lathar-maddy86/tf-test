@@ -1,0 +1,11 @@
+# Checkov 3.4.14 configuration. Every skipped check has a one-line reason.
+# These are sandbox cost or scope decisions, not oversights.
+framework:
+  - terraform
+compact: true
+quiet: true
+skip-check:
+  # --- bootstrap/: Terraform state bucket ---
+  - CKV_AWS_18   # State bucket access logging: needs a second log bucket; CloudTrail already records API access in this sandbox.
+  - CKV_AWS_144  # State bucket cross-region replication: a single-region sandbox; versioning covers accidental overwrite or delete.
+  - CKV2_AWS_62  # State bucket event notifications: nothing consumes them in this sandbox.
