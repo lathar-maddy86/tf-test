@@ -6,7 +6,8 @@ This file explains what has been built so far, how it works, and exactly what **
 
 | Phase | Branch | PR contains | Status |
 | --- | --- | --- | --- |
-| 1 | `phase-1-bootstrap` | `bootstrap/`, `CLAUDE.md`, `.gitignore`, `.tflint.hcl`, `.checkov.yaml`, this file | **Built, ready for you** |
+| 1 | `phase-1-bootstrap` | `bootstrap/`, `CLAUDE.md`, `.gitignore`, `.tflint.hcl`, `.checkov.yaml`, this file | Merged (PR #1) |
+| 1b | `phase-1-dynamodb-lock` | Lock Terraform at 1.8.0; DynamoDB lock table instead of S3 locking | **Built, ready for you** |
 | 2 | `phase-2-infra` | `infra/` stack, `network` and `web-service` modules, tests | Next, after Phase 1 is merged and applied |
 | 3 | `phase-3-actions` | `.github/workflows/terraform.yml`, `destroy.yml`, `dependabot.yml` | Later |
 | 4 | `phase-4-readme` | Top-level `README.md` and handover | Later |
@@ -15,6 +16,15 @@ This file explains what has been built so far, how it works, and exactly what **
 
 ## Part A: What was done in Phase 1
 
+### Decision: Terraform 1.8.0 with DynamoDB locking (changes the brief)
+
+You chose to stay on **Terraform 1.8.0** instead of upgrading. The brief assumed Terraform 1.12+ with S3-native locking (`use_lockfile`), which only exists from 1.10. So:
+
+- `required_version = "1.8.0"` exactly, plus a `.terraform-version` file for tfenv. CI (Phase 3) will use 1.8.0 too.
+- Bootstrap adds a DynamoDB table `pairing-demo-tflock` for state locks.
+- Both CI roles get DynamoDB item access to **only** the infra state's lock and checksum items, and the plan role now has **no S3 write access at all**.
+- `terraform test` runs use `command = plan`. On 1.8, an `apply` test's clean-up tries to destroy the `prevent_destroy` resources and fails the suite.
+
 ### Files
 
 ```
@@ -22,33 +32,34 @@ BRIEF.md                    the specification
 CLAUDE.md                   rules for future Claude Code sessions (never apply, never push to main, pin everything)
 WALKTHROUGH.md              this file
 .gitignore                  keeps state, plans, .terraform/ and *.tfvars out of git
+.terraform-version          1.8.0, read by tfenv
 .tflint.hcl                 TFLint config, AWS ruleset pinned to 0.50.0
 .checkov.yaml               Checkov config; each skipped check has a reason
 bootstrap/
-  versions.tf               Terraform >= 1.12, hashicorp/aws ~> 6.0 (locked to 6.75.0)
+  versions.tf               Terraform exactly 1.8.0, hashicorp/aws ~> 6.0 (locked to 6.75.0)
   providers.tf              allowed_account_ids guard and default tags
   variables.tf              typed, described, validated inputs
-  main.tf                   state bucket (+ versioning, encryption, lifecycle, policy) and the OIDC provider
+  main.tf                   state bucket (+ versioning, encryption, lifecycle, policy), DynamoDB lock table, OIDC provider
   iam.tf                    plan role and apply role: trust policies and permissions
   outputs.tf                role ARNs, bucket name, ready-to-run `gh variable set` commands
   backend.tf.example        S3 backend used after the first apply (state migration)
   terraform.tfvars.example  copy to terraform.tfvars and fill in
   README.md                 bootstrap reference
-  tests/bootstrap.tftest.hcl  9 tests with a mock provider (no AWS needed)
+  tests/bootstrap.tftest.hcl  11 tests with a mock provider (no AWS needed)
   .terraform.lock.hcl       pins the exact provider build
 ```
 
-### Checks that pass (run locally, no AWS access)
+### Checks that pass (run locally with Terraform 1.8.0, no AWS access)
 
 | Check | Result |
 | --- | --- |
 | `terraform fmt -check -recursive` | pass |
 | `terraform init -backend=false` and `terraform validate` | pass |
 | `tflint` (AWS ruleset 0.50.0) | pass |
-| `terraform test` | 9 passed, 0 failed |
-| `checkov` 3.4.14 | 89 passed, 0 failed (3 reasoned skips) |
+| `terraform test` | 11 passed, 0 failed |
+| `checkov` 3.4.14 | 91 passed, 0 failed (4 reasoned skips) |
 
-The tests were also checked by deliberately breaking the code six ways (a wildcard `sub`, an extra trusted branch, plan-role write access to the state, `iam:*`, PassRole to Lambda, a public-access setting off). Each break made a test fail.
+The tests were also checked by deliberately breaking the code: a wildcard `sub`, an extra trusted branch, plan-role write access to the state, a wildcard DynamoDB lock scope, `iam:*`, PassRole to Lambda, apply-role `s3:DeleteObject`, a public-access setting off, and table deletion protection off. Each break made a test fail.
 
 ---
 
@@ -58,22 +69,23 @@ The tests were also checked by deliberately breaking the code six ways (a wildca
 
 The pipeline needs three things **before** it can run: a place to keep Terraform state, a way for GitHub to log in to AWS, and roles for it to log in as. The pipeline can't create the things it needs to start, so you create them once, by hand, with an admin login. After that, GitHub Actions does everything.
 
-### The four things it creates
+### The five things it creates
 
 1. **State bucket** `pairing-demo-tfstate-<account id>`
    - **Versioning:** every state change keeps the previous copy, so a bad apply can be rolled back.
    - **SSE-KMS encryption:** state can contain sensitive values.
    - **Public access block (all four) and `BucketOwnerEnforced`:** the bucket can never be made public or hold objects owned by someone else.
    - **Bucket policy denies non-TLS requests:** state never travels unencrypted.
-   - **Lifecycle:** old versions expire after 90 days (the newest 10 are always kept), and the delete markers the lock file leaves behind are cleaned up.
+   - **Lifecycle:** old versions expire after 90 days (the newest 10 are always kept), and leftover delete markers are cleaned up.
    - **`prevent_destroy`:** Terraform refuses to delete the bucket.
-   - **Locking:** uses `use_lockfile`, which writes `infra/terraform.tfstate.tflock` next to the state. No DynamoDB table is needed.
 
-2. **GitHub OIDC provider** (`token.actions.githubusercontent.com`). This tells AWS to trust tokens signed by GitHub Actions. There are no access keys: each job gets credentials that last about an hour.
+2. **Lock table** `pairing-demo-tflock` (DynamoDB). Before changing state, Terraform writes a lock item (`<bucket>/infra/terraform.tfstate`), so two runs can't change the same state at once. It also stores a checksum item (`...-md5`) so it can spot a stale state read. On-demand billing (costs nothing when idle), encrypted, point-in-time recovery, deletion protection and `prevent_destroy`.
 
-3. **Plan role** `pairing-demo-github-plan`. It can read everything (`ReadOnlyAccess`), so `terraform plan` can compare real AWS with the code. Its only write permission is on the lock file.
+3. **GitHub OIDC provider** (`token.actions.githubusercontent.com`). This tells AWS to trust tokens signed by GitHub Actions. There are no access keys: each job gets credentials that last about an hour.
 
-4. **Apply role** `pairing-demo-github-apply`. It has only what this stack needs: EC2 and load balancers in `eu-west-2`, IAM roles named `pairing-demo-*`, the `/pairing-demo/*` log groups, and the state file.
+4. **Plan role** `pairing-demo-github-plan`. It can read everything (`ReadOnlyAccess`), so `terraform plan` can compare real AWS with the code. Its only write permission is on its two lock items in DynamoDB; it cannot write anything to S3.
+
+5. **Apply role** `pairing-demo-github-apply`. It has only what this stack needs: EC2 and load balancers in `eu-west-2`, IAM roles named `pairing-demo-*`, the `/pairing-demo/*` log groups, the state file and its lock items.
 
 ### How OIDC login works
 
@@ -111,7 +123,7 @@ The apply role can only be reached through the `production` environment, and you
 
 | Tool | Why | Check / install |
 | --- | --- | --- |
-| Terraform **>= 1.12** (1.17.3 is what CI uses) | The code refuses older versions | `terraform version`. If it is older: `brew upgrade hashicorp/tap/terraform` |
+| Terraform **exactly 1.8.0** | The code refuses any other version | `terraform version`. Don't `brew upgrade` it. If you use tfenv, `.terraform-version` selects 1.8.0 |
 | AWS CLI v2 | Log in and check what was created | `aws --version` |
 | GitHub CLI | Push, open PRs, set variables | `brew install gh` then `gh auth login` |
 | (optional) TFLint 0.66.0, Checkov 3.4.14 | Run the same checks locally | `brew install tflint`, `pipx install checkov==3.4.14` |
@@ -176,9 +188,10 @@ terraform init
 terraform plan -out=bootstrap.tfplan
 ```
 
-**Read the plan before applying.** You should see **14 to add, 0 to change, 0 to destroy** (13 if you reuse an existing OIDC provider):
+**Read the plan before applying.** You should see **15 to add, 0 to change, 0 to destroy** (14 if you reuse an existing OIDC provider):
 
 - `aws_s3_bucket.state` and its versioning, encryption, lifecycle, public access block, ownership controls and policy (7)
+- `aws_dynamodb_table.lock`
 - `aws_iam_openid_connect_provider.github[0]` (not present if you set `existing_oidc_provider_arn`)
 - `aws_iam_role.plan`, `aws_iam_role_policy.plan`, `aws_iam_role_policy_attachment.plan_readonly`
 - `aws_iam_role.apply`, `aws_iam_role_policy.apply`, `aws_iam_role_policy_attachment.apply_readonly`
@@ -196,9 +209,12 @@ This costs pennies a month (one small S3 bucket; IAM is free).
 At this point `terraform.tfstate` exists only on your laptop. Move it into the bucket:
 
 ```bash
-BUCKET=$(terraform output -raw state_bucket_name)   # read this BEFORE adding backend.tf
+BUCKET=$(terraform output -raw state_bucket_name)   # read these BEFORE adding backend.tf
+TABLE=$(terraform output -raw lock_table_name)
 cp backend.tf.example backend.tf
-terraform init -migrate-state -backend-config="bucket=${BUCKET}"   # type "yes"
+terraform init -migrate-state \
+  -backend-config="bucket=${BUCKET}" \
+  -backend-config="dynamodb_table=${TABLE}"         # type "yes"
 terraform plan                                                     # must say: No changes
 rm -f terraform.tfstate terraform.tfstate.backup bootstrap.tfplan  # only after "No changes"
 ```
@@ -219,9 +235,9 @@ git checkout main && git pull
 
 ```bash
 cd bootstrap
-terraform output -raw gh_variable_commands     # prints five commands
+terraform output -raw gh_variable_commands     # prints six commands
 # copy, paste and run them
-gh variable list                               # should show the five variables
+gh variable list                               # should show the six variables
 ```
 
 These are **variables, not secrets**. Role ARNs, a bucket name, a region and an account ID are not credentials. In Settings > Secrets and variables > Actions, the **Secrets** tab must stay empty.
@@ -283,9 +299,11 @@ Each phase starts from an up-to-date `main` on a new branch. Claude Code builds 
 
 | Symptom | Cause and fix |
 | --- | --- |
-| `Unsupported Terraform Core version` | Your Terraform is older than 1.12. Upgrade it (step 0) |
+| `Unsupported Terraform Core version` | The code needs exactly 1.8.0. If Homebrew upgraded Terraform, reinstall 1.8.0 (or `tfenv use 1.8.0`) |
+| `ConditionalCheckFailedException` / `Error acquiring the state lock` | Another run holds the lock. Check no run is active, then `terraform force-unlock <LOCK_ID>` |
 | `AWS account ID not allowed` | You are logged in to a different account from `account_id`. Check `aws sts get-caller-identity` and your `AWS_PROFILE` |
 | `EntityAlreadyExists` on the OIDC provider | The account already has one. Set `existing_oidc_provider_arn` (step 3) |
+| `AccessDeniedException` on `dynamodb:PutItem` (in CI, later) | The backend's bucket, key or table differs from what bootstrap scoped the roles to (`TF_STATE_BUCKET`, `TF_LOCK_TABLE`, key `infra/terraform.tfstate`) |
 | `BucketAlreadyExists` | Bucket names are global. Change `project_name` (and keep it the same in later phases) |
 | `ExpiredToken` / SSO errors | Run `aws sso login --profile <sandbox-profile>` again |
 | Migration asks about an existing state | Answer `yes` to copy; then `terraform plan` must show *No changes* before you delete the local file |

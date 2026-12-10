@@ -5,9 +5,14 @@ Creates what the pipeline needs before it can run. You apply it **once, by hand,
 | Resource | Name | Purpose |
 | --- | --- | --- |
 | S3 bucket | `<project>-tfstate-<account id>` | Terraform state: versioned, SSE-KMS, public access blocked, TLS only, `prevent_destroy` |
+| DynamoDB table | `<project>-tflock` | State locks (Terraform 1.8 can't lock in S3): on-demand, encrypted, point-in-time recovery, deletion protection, `prevent_destroy` |
 | IAM OIDC provider | `token.actions.githubusercontent.com` | Lets GitHub Actions swap its OIDC token for short-lived AWS credentials (skipped if `existing_oidc_provider_arn` is set) |
-| IAM role | `<project>-github-plan` | `ReadOnlyAccess`, plus state read and the lock file. Trusted from pull requests and `main` |
+| IAM role | `<project>-github-plan` | `ReadOnlyAccess`, plus state read and its lock items in DynamoDB. No S3 writes. Trusted from pull requests and `main` |
 | IAM role | `<project>-github-apply` | Least privilege for the stack. Trusted **only** from the `production` GitHub Environment |
+
+## Terraform version
+
+This repository is locked to **Terraform 1.8.0** (`required_version = "1.8.0"`, and `.terraform-version` for tfenv). Terraform 1.8 has no S3-native locking (`use_lockfile` arrived in 1.10), so state locks live in the DynamoDB table above.
 
 ## 1. Configure
 
@@ -35,15 +40,18 @@ terraform apply bootstrap.tfplan
 The first apply wrote `terraform.tfstate` to your laptop. Move it into the bucket it just created, so it is versioned and encrypted like everything else:
 
 ```bash
-BUCKET=$(terraform output -raw state_bucket_name)   # read this before adding the backend
+BUCKET=$(terraform output -raw state_bucket_name)   # read these before adding the backend
+TABLE=$(terraform output -raw lock_table_name)
 cp backend.tf.example backend.tf
-terraform init -migrate-state -backend-config="bucket=${BUCKET}"   # answer "yes" to copy the state
+terraform init -migrate-state \
+  -backend-config="bucket=${BUCKET}" \
+  -backend-config="dynamodb_table=${TABLE}"           # answer "yes" to copy the state
 terraform plan                                                     # must show: No changes
 rm -f terraform.tfstate terraform.tfstate.backup                   # only after the plan shows no changes
 git add backend.tf && git commit -m "Store bootstrap state in S3"
 ```
 
-The state lands at `bootstrap/terraform.tfstate`. Neither CI role can read or write that key: only your admin role can. `backend.tf` holds no account ID because the bucket name is passed at `init` time. On another machine, run the same `terraform init -backend-config="bucket=..."`.
+The state lands at `bootstrap/terraform.tfstate`. Neither CI role can read or write that key: only your admin role can. Its lock items are outside the CI roles' `LeadingKeys` scope too. `backend.tf` holds no account ID because the bucket and table names are passed at `init` time. On another machine, run the same `terraform init` with both `-backend-config` flags.
 
 ## 4. Set the GitHub repository variables
 
@@ -51,7 +59,7 @@ The state lands at `bootstrap/terraform.tfstate`. Neither CI role can read or wr
 terraform output -raw gh_variable_commands
 ```
 
-Run the printed `gh variable set` commands. They set `PLAN_ROLE_ARN`, `APPLY_ROLE_ARN`, `TF_STATE_BUCKET`, `AWS_REGION` and `AWS_ACCOUNT_ID`. These are **variables, not secrets**: none of them are credentials. No AWS access keys are stored anywhere.
+Run the printed `gh variable set` commands. They set `PLAN_ROLE_ARN`, `APPLY_ROLE_ARN`, `TF_STATE_BUCKET`, `TF_LOCK_TABLE`, `AWS_REGION` and `AWS_ACCOUNT_ID`. These are **variables, not secrets**: none of them are credentials. No AWS access keys are stored anywhere.
 
 ## How each role is tied to GitHub
 
@@ -75,8 +83,9 @@ GitHub puts a `sub` claim in every OIDC token. The trust policies match it exact
 | `iam:CreateServiceLinkedRole` for `elasticloadbalancing.amazonaws.com` | The first load balancer in an account creates this role |
 | CloudWatch Logs actions on `log-group:/<project>/*`, plus `logs:DescribeLogGroups` | Create the flow-log group and set its retention and tags |
 | `ssm:GetParameters` on `/aws/service/ami-amazon-linux-latest/*` | Resolve the Amazon Linux 2023 AMI from its public SSM parameter |
-| `s3:ListBucket`, and Get/Put/Delete on `infra/terraform.tfstate` and `.tflock` | Read and write the stack's state, with native S3 locking |
+| `s3:ListBucket`, and Get/Put on `infra/terraform.tfstate` | Read and write the stack's state |
+| `dynamodb:GetItem/PutItem/DeleteItem` on the lock table, only for the `infra/terraform.tfstate` lock and `-md5` checksum items (`dynamodb:LeadingKeys`) | Take and release the state lock, and keep the state checksum |
 
 ## Tearing it down
 
-The state bucket has `prevent_destroy`. Destroy the `infra/` stack first (the destroy workflow). Then, to remove the bootstrap as well, delete the `lifecycle { prevent_destroy = true }` block locally, empty the bucket (all versions), and run `terraform destroy` with your admin role. Migrate the state back to local first (`rm backend.tf && terraform init -migrate-state`), or the destroy will delete the bucket that holds its own state.
+The state bucket and lock table have `prevent_destroy`, and the table also has deletion protection. Destroy the `infra/` stack first (the destroy workflow). Then, to remove the bootstrap as well, delete both `lifecycle { prevent_destroy = true }` blocks locally, set `deletion_protection_enabled = false` and apply that, empty the bucket (all versions), and run `terraform destroy` with your admin role. Migrate the state back to local first (`rm backend.tf && terraform init -migrate-state`), or the destroy will delete the bucket that holds its own state.
