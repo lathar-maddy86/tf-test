@@ -1,5 +1,5 @@
 # ---------------------------------------------------------------------------
-# Plan role: pull requests and main, read-only plus the state lock file
+# Plan role: pull requests and main, read-only plus the state lock
 # ---------------------------------------------------------------------------
 
 data "aws_iam_policy_document" "plan_trust" {
@@ -55,10 +55,19 @@ data "aws_iam_policy_document" "plan" {
     resources = ["${aws_s3_bucket.state.arn}/${var.state_key}"]
   }
 
+  # The S3 backend keeps two items per state in the lock table: the lock
+  # ("<bucket>/<key>") and the state checksum ("<bucket>/<key>-md5").
+  # LeadingKeys limits the role to those two items for the infra state only.
   statement {
-    sid       = "StateLockFileOnly"
-    actions   = ["s3:PutObject", "s3:DeleteObject"]
-    resources = ["${aws_s3_bucket.state.arn}/${local.lock_key}"]
+    sid       = "StateLockTableItems"
+    actions   = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:DeleteItem"]
+    resources = [aws_dynamodb_table.lock.arn]
+
+    condition {
+      test     = "ForAllValues:StringEquals"
+      variable = "dynamodb:LeadingKeys"
+      values   = local.lock_items
+    }
   }
 
   statement {
@@ -225,12 +234,24 @@ data "aws_iam_policy_document" "apply" {
   }
 
   statement {
-    sid     = "StateReadWrite"
-    actions = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
-    resources = [
-      "${aws_s3_bucket.state.arn}/${var.state_key}",
-      "${aws_s3_bucket.state.arn}/${local.lock_key}",
-    ]
+    sid       = "StateReadWrite"
+    actions   = ["s3:GetObject", "s3:PutObject"]
+    resources = ["${aws_s3_bucket.state.arn}/${var.state_key}"]
+  }
+
+  # The S3 backend keeps two items per state in the lock table: the lock
+  # ("<bucket>/<key>") and the state checksum ("<bucket>/<key>-md5").
+  # LeadingKeys limits the role to those two items for the infra state only.
+  statement {
+    sid       = "StateLockTableItems"
+    actions   = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:DeleteItem"]
+    resources = [aws_dynamodb_table.lock.arn]
+
+    condition {
+      test     = "ForAllValues:StringEquals"
+      variable = "dynamodb:LeadingKeys"
+      values   = local.lock_items
+    }
   }
 }
 
