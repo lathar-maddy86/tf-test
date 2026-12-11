@@ -9,8 +9,8 @@ This file explains what has been built so far, how it works, and exactly what **
 | 1 | `phase-1-bootstrap` | `bootstrap/`, `CLAUDE.md`, `.gitignore`, `.tflint.hcl`, `.checkov.yaml`, this file | Merged (PR #1) |
 | 1b | `phase-1-dynamodb-lock` | Lock Terraform at 1.8.0; DynamoDB lock table instead of S3 locking | Merged (PR #2) |
 | 1c | `bootstrap-remote-state` | `bootstrap/backend.tf`: bootstrap state in S3 | Merged (PR #3); bootstrap applied |
-| 2 | `phase-2-infra` | `infra/` stack, `network` and `web-service` modules, tests; state uses SSE-KMS | **Built, ready for you** |
-| 3 | `phase-3-actions` | `.github/workflows/terraform.yml`, `destroy.yml`, `dependabot.yml` | Later |
+| 2 | `phase-2-infra` | `infra/` stack, `network` and `web-service` modules, tests; state uses SSE-KMS | Merged (PR #4) |
+| 3 | `phase-3-actions` | `.github/workflows/terraform.yml`, `destroy.yml`, `dependabot.yml` | **Built, ready for you**. Merging it deploys (after your approval) |
 | 4 | `phase-4-readme` | Top-level `README.md` and handover | Later |
 
 ---
@@ -107,6 +107,57 @@ This section is updated with every phase. **Committed** files are in git; **loca
 | `bootstrap/README.md` | "State encryption: SSE-KMS" section |
 | `.checkov.yaml` | 10 reasoned skips for the infra stack (HTTP-only listener, no access logs, no WAF, deletion protection off, no detailed monitoring, flow-log retention and KMS key, t2.micro not EBS-optimised, public port 80 on the ALB, HTTP to the target) |
 | `CLAUDE.md` | Test rule clarified; KMS and public-repo rules added |
+
+### Phase 3: GitHub Actions, the pipeline
+
+| File | What it does | Look at |
+| --- | --- | --- |
+| `.github/workflows/terraform.yml` | The pipeline. Runs on pull requests and pushes to `main` that touch `infra/`, `bootstrap/`, `.tflint.hcl`, `.checkov.yaml` or the workflow itself, and by hand (`workflow_dispatch`). Three jobs: **checks → plan → apply** (details below) | `concurrency`, the `if:` on `plan` and `apply` |
+| `.github/workflows/destroy.yml` | Manual teardown of the **infra stack only**. You must type `pairing-demo` and approve in `production`. It makes a destroy plan, shows it in the run summary, then applies exactly that. Bootstrap is never touched | The "Check the confirmation" step |
+| `.github/dependabot.yml` | Once a month, opens PRs to update the pinned action SHAs and the AWS provider in the `bootstrap/` and `infra/` lock files. Terraform itself stays at 1.8.0 | |
+
+**The three jobs in `terraform.yml`**
+
+| Job | Runs when | AWS access | What it does |
+| --- | --- | --- | --- |
+| `checks` | Always | **None** | `terraform fmt -check`; `init -backend=false`, `validate` and `test` for `bootstrap/` and `infra/`; TFLint (v0.66.0, AWS ruleset 0.50.0); Checkov 3.4.14 with `.checkov.yaml` |
+| `plan` | After `checks` passes. Skipped for PRs from forks (they get no OIDC token) | **Plan role** via OIDC | `init` with the bucket and lock table from repository variables, then `plan -out=tfplan -detailed-exitcode`. Exit code 2 means "changes", so it sets `has_changes`. Writes the plan to the run summary with add/change/destroy counts. **On a PR:** posts one comment with the plan and updates it on every push (truncated to 60,000 characters). **On `main` with changes:** uploads `tfplan` as an artifact kept for 1 day |
+| `apply` | Only on `main`, only if `has_changes` is true | **Apply role** via OIDC | Runs in the `production` environment, so it **waits for your approval**. Then downloads the exact `tfplan` the plan job made and runs `terraform apply tfplan` (no re-plan). Writes `app_url` to the run summary |
+
+**How each job's OIDC `sub` matches the trust policies from Phase 1**
+
+| Job | GitHub puts this `sub` in its token | Trust policy that accepts it (`bootstrap/iam.tf`) |
+| --- | --- | --- |
+| `plan` on a pull request | `repo:lathar-maddy86/tf-test:pull_request` | `plan_trust` (first value) |
+| `plan` on `main` (push or manual run) | `repo:lathar-maddy86/tf-test:ref:refs/heads/main` | `plan_trust` (second value) |
+| `apply`, `destroy` (`environment: production`) | `repo:lathar-maddy86/tf-test:environment:production` | `apply_trust` (only value) |
+| Anything else (other branches, tags, forks) | something else, or no token at all | **none**: `AssumeRoleWithWebIdentity` is refused |
+
+When a job declares `environment:`, GitHub puts the environment in the `sub` *instead of* the branch. That's why the apply job can't use the plan role, and nothing outside `production` can use the apply role.
+
+**Safety details worth knowing (for interviews too)**
+
+- **No AWS keys anywhere.** The only settings are the six repository *variables*; the Secrets tab is empty.
+- **Every action is pinned to a full commit SHA** with its tag in a comment, for example `actions/checkout@3d3c42e… # v7.0.1`. A tag can be moved to different code, but a SHA always points at the same code. All 8 SHAs were checked against their tags with `git ls-remote`.
+- **`permissions: contents: read`** at the top. Only `plan` and `apply` get `id-token: write` (needed for OIDC), and only `plan` gets `pull-requests: write` (for the comment).
+- **`concurrency`:** one run per branch at a time. Old PR runs are cancelled when you push again; runs on `main` are **never** cancelled, so an apply can't stop halfway. `destroy.yml` uses the same group, so it can't overlap an apply.
+- **Apply uses the saved plan:** what you approve is exactly what runs. If anything changed in between, Terraform refuses the stale plan instead of doing something you didn't review.
+- **The plan artifact lives 1 day:** plan files can contain sensitive values.
+- **Public repo:** no `pull_request_target`; fork PRs don't get the `plan` job, and `checks` runs without AWS access.
+- **`persist-credentials: false`** on checkout: the GitHub token isn't left on disk for later steps.
+
+**What happens when you use it**
+
+```
+feature branch ─push─▶ PR opened
+                        ├─ checks ✔
+                        └─ plan ✔  → comment on the PR: "N to add, …"      (no AWS changes)
+you merge the PR ─────▶ push to main
+                        ├─ checks ✔
+                        ├─ plan ✔  → run summary shows the plan, tfplan uploaded
+                        └─ apply ⏸ "Waiting for review" → you click Review deployments → Approve
+                                   → terraform apply tfplan → summary shows app_url
+```
 
 ### How a request reaches the web page (Phase 2 design)
 
@@ -376,19 +427,39 @@ Each phase starts from an up-to-date `main` on a new branch. Claude Code builds 
 - **Merging creates nothing in AWS:** no workflow exists yet to deploy it.
 - **Built:** see the File guide, Phase 2.
 
-### Phase 3: GitHub Actions (PR 3)
+### Phase 3: GitHub Actions (PR 5)
 
-- `terraform.yml`: `checks`, then `plan` (posted as a comment on the PR), then on `main`, `plan` followed by `apply` after your approval.
-- `destroy.yml` (manual only), `dependabot.yml`, every action pinned to a commit SHA.
-- **The PR is the first real test of OIDC:** its `plan` job assumes the plan role.
-- **Merging this PR deploys:** the push to `main` runs plan, then `apply` waits for your approval. Approving creates the stack, which costs roughly **$70–90 a month** while it runs (mostly the NAT gateway, the ALB and public IPv4 addresses). Destroy it when you have finished practising.
-- After merging, protect `main`: require a PR, and the `checks` and `plan` status checks.
+**Built:** see the File guide, Phase 3. Checked locally: actionlint 1.7.12 with shellcheck 0.12.0 (no problems); the `checks` job's exact commands on a clean copy with Terraform 1.8.0 (fmt, validate, 11 + 10 tests, TFLint, Checkov 0 failed); all 8 action SHAs match their tags.
+
+**Your steps**
+
+1. **Open the PR.** Its `checks` and `plan` jobs run. `plan` is the **first real OIDC login** with the plan role. Expect a PR comment with **38 to add, 0 to change, 0 to destroy** (24 network, 14 web service). Nothing changes in AWS yet.
+2. **Read the plan comment.** If `plan` fails, paste the error to Claude Code (see Troubleshooting below).
+3. **Merge the PR.** On `main`: `checks`, `plan`, then `apply` shows **Waiting for review**.
+4. **Approve:** open the run, click **Review deployments**, tick `production`, then **Approve and deploy**. From here the stack costs roughly **$70–90 a month** while it runs (mostly the NAT gateway, the ALB and public IPv4 addresses).
+5. **Open the app:** the apply job's summary shows `app_url`. Allow 2–3 minutes for the instance to pass health checks. The page shows the instance ID and AZ.
+6. **Protect `main`** (now that the checks have run once): *Settings → Branches → Add branch ruleset* (or classic rule) for `main`: require a pull request, and require the status checks **`checks`** and **`plan`**.
+7. **When you've finished practising:** *Actions → destroy → Run workflow*, type `pairing-demo`, then approve. Bootstrap stays (it costs pennies).
 
 ### Phase 4: README (PR 4)
 
 - The architecture, the requirement-to-file map, the daily flow, cost, how to destroy, troubleshooting and next steps.
 
 ---
+
+## Troubleshooting the pipeline
+
+| Symptom | Cause and fix |
+| --- | --- |
+| `Not authorized to perform sts:AssumeRoleWithWebIdentity` | The job's `sub` doesn't match the trust policy. Check the repo name in `bootstrap/terraform.tfvars`, that the environment is named exactly `production`, and that the run is on `main` or a PR |
+| `Could not load credentials` / `role-to-assume` empty | A repository variable is missing or misspelt (`PLAN_ROLE_ARN`, `APPLY_ROLE_ARN`) |
+| `Invalid value for variable "account_id"` | `AWS_ACCOUNT_ID` variable missing |
+| `AccessDenied` on `s3:GetObject` / `dynamodb:PutItem` during `init` or `plan` | `TF_STATE_BUCKET` or `TF_LOCK_TABLE` doesn't match bootstrap's outputs |
+| `apply` never starts / "deployment rejected" | The `production` environment's branch rule doesn't allow `main`, or nobody approved |
+| `Error acquiring the state lock` | Another run holds the lock. Make sure no run is active, then run `terraform force-unlock <LOCK_ID>` locally with the sandbox profile |
+| `AccessDenied` for an action during `apply` | The apply role lacks a permission the stack needs. Paste the error to Claude Code; the fix is a bootstrap PR that you apply by hand |
+| Target unhealthy, page doesn't load | Wait 3 minutes. Then check: instance security group allows 8080 from the ALB; the user data log `/var/log/cloud-init-output.log` (Session Manager: *EC2 → instance → Connect → Session Manager*) |
+| Plan shows the instance being replaced on every run | The `resolve:ssm:` AMI is resolved differently each time. Paste the plan to Claude Code |
 
 ## Troubleshooting bootstrap
 
