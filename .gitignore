@@ -9,6 +9,8 @@ crash.log
 crash.*.log
 *.tfvars
 *.tfvars.json
+# Backend settings with account-specific names (bucket, table)
+*.tfbackend
 override.tf
 override.tf.json
 *_override.tf
