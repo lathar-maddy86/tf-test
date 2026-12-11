@@ -1,0 +1,20 @@
+version: 2
+updates:
+  # GitHub Actions: keeps the pinned commit SHAs (and their tag comments) current.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: ci
+
+  # Terraform providers (lock files) for the bootstrap and the stack.
+  # Terraform itself stays at 1.8.0 by decision; Dependabot does not change required_version.
+  - package-ecosystem: terraform
+    directories:
+      - /bootstrap
+      - /infra
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: terraform
