@@ -23,7 +23,9 @@ Rules for any Claude Code session in this repository. `BRIEF.md` is the full spe
 
 - **Terraform is locked at exactly 1.8.0** (owner's choice, 2026-12-10). Use `required_version = "1.8.0"` everywhere and 1.8.0 in CI.
 - Because 1.8 has no `use_lockfile`, state locking uses the DynamoDB table `<project>-tflock` (`dynamodb_table` in the S3 backend), not S3 lock files.
-- `terraform test` runs use `command = plan` (on 1.8, apply-test clean-up fails on `prevent_destroy`).
+- `bootstrap/` tests use `command = plan` (on 1.8, apply-test clean-up fails on its `prevent_destroy` resources). `infra/` has no `prevent_destroy`, so its tests use `command = apply` where they need mocked computed values (IDs).
+- Backends have no `encrypt = true`: it forces SSE-S3 (AES256) and overrides the state bucket's SSE-KMS default.
+- The repository is public. Never use `pull_request_target`; fork pull requests must not get AWS credentials.
 - Each brief phase is its own branch and pull request; the owner merges before the next phase starts.
 
 ## Layout
