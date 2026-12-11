@@ -1,0 +1,297 @@
+# Checks, then plan on pull requests (posted as a PR comment).
+# On main: checks, then plan, then apply of that exact plan after approval
+# in the "production" environment.
+#
+# OIDC subjects (must match the trust policies in bootstrap/iam.tf):
+#   plan  job on a pull request -> repo:<owner>/<repo>:pull_request          -> plan role
+#   plan  job on main           -> repo:<owner>/<repo>:ref:refs/heads/main   -> plan role
+#   apply job (environment)     -> repo:<owner>/<repo>:environment:production -> apply role
+name: terraform
+
+on:
+  pull_request:
+    paths:
+      - "infra/**"
+      - "bootstrap/**"
+      - ".tflint.hcl"
+      - ".checkov.yaml"
+      - ".github/workflows/terraform.yml"
+  push:
+    branches: [main]
+    paths:
+      - "infra/**"
+      - "bootstrap/**"
+      - ".tflint.hcl"
+      - ".checkov.yaml"
+      - ".github/workflows/terraform.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: terraform-${{ github.ref }}
+  # Cancel superseded PR runs; never cancel a run on main (an apply must not stop halfway).
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  TF_IN_AUTOMATION: "true"
+  TF_INPUT: "false"
+  TF_VERSION: "1.8.0"
+  TFLINT_VERSION: "v0.66.0"
+  CHECKOV_VERSION: "3.4.14"
+  AWS_REGION: ${{ vars.AWS_REGION || 'eu-west-2' }}
+  TF_VAR_region: ${{ vars.AWS_REGION || 'eu-west-2' }}
+  TF_VAR_account_id: ${{ vars.AWS_ACCOUNT_ID }}
+  TF_VAR_github_repository: ${{ github.repository }}
+
+jobs:
+  checks:
+    name: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: terraform fmt
+        run: terraform fmt -check -recursive -diff
+
+      - name: init, validate and test (bootstrap, infra)
+        run: |
+          set -euo pipefail
+          for dir in bootstrap infra; do
+            echo "::group::${dir}"
+            terraform -chdir="${dir}" init -backend=false -input=false
+            terraform -chdir="${dir}" validate -no-color
+            terraform -chdir="${dir}" test -no-color
+            echo "::endgroup::"
+          done
+
+      - name: Set up TFLint
+        uses: terraform-linters/setup-tflint@6ffdbaa3be476b3431f7275c26966ef32ff60337 # v6.3.2
+        with:
+          tflint_version: ${{ env.TFLINT_VERSION }}
+
+      - name: tflint
+        env:
+          # Avoids GitHub API rate limits when downloading the pinned AWS ruleset.
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tflint --init --config "${GITHUB_WORKSPACE}/.tflint.hcl"
+          for dir in bootstrap infra; do
+            (cd "${dir}" && tflint --recursive --config "${GITHUB_WORKSPACE}/.tflint.hcl" --format compact)
+          done
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: checkov
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check --quiet "checkov==${CHECKOV_VERSION}"
+          checkov --directory bootstrap --directory infra --config-file .checkov.yaml
+
+  plan:
+    name: plan
+    needs: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # Pull requests from forks get no OIDC token, so they cannot plan against AWS.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: read
+      id-token: write
+      # Only used on pull requests, to post the plan comment.
+      pull-requests: write
+    defaults:
+      run:
+        working-directory: infra
+    outputs:
+      has_changes: ${{ steps.plan.outputs.has_changes }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Assume the plan role with OIDC
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.PLAN_ROLE_ARN }}
+          role-session-name: gh-plan-${{ github.run_id }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: terraform init
+        env:
+          TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+          TF_LOCK_TABLE: ${{ vars.TF_LOCK_TABLE }}
+        run: >-
+          terraform init -input=false
+          -backend-config="bucket=${TF_STATE_BUCKET}"
+          -backend-config="dynamodb_table=${TF_LOCK_TABLE}"
+
+      - name: terraform plan
+        id: plan
+        run: |
+          set +e
+          terraform plan -input=false -no-color -out=tfplan -detailed-exitcode
+          code=$?
+          set -e
+          if [ "$code" -eq 1 ]; then exit 1; fi
+          if [ "$code" -eq 2 ]; then echo "has_changes=true" >> "$GITHUB_OUTPUT"; else echo "has_changes=false" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Summarise the plan
+        id: summary
+        run: |
+          set -euo pipefail
+          terraform show -no-color tfplan > plan.txt
+          terraform show -json tfplan > plan.json
+          add=$(jq '[.resource_changes[]? | select(.change.actions | index("create"))] | length' plan.json)
+          change=$(jq '[.resource_changes[]? | select(.change.actions | index("update"))] | length' plan.json)
+          destroy=$(jq '[.resource_changes[]? | select(.change.actions | index("delete"))] | length' plan.json)
+          rm plan.json
+          echo "counts=${add} to add, ${change} to change, ${destroy} to destroy" >> "$GITHUB_OUTPUT"
+          {
+            echo "## Terraform plan: ${add} to add, ${change} to change, ${destroy} to destroy"
+            echo
+            echo '<details><summary>Show plan</summary>'
+            echo
+            echo '```'
+            head -c 900000 plan.txt
+            echo
+            echo '```'
+            echo '</details>'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Post the plan on the pull request
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          PLAN_COUNTS: ${{ steps.summary.outputs.counts }}
+          HAS_CHANGES: ${{ steps.plan.outputs.has_changes }}
+        with:
+          script: |
+            const fs = require('fs');
+            const marker = '<!-- terraform-plan-comment -->';
+            const limit = 60000; // GitHub comments are limited to 65,536 characters.
+            let plan = fs.readFileSync('infra/plan.txt', 'utf8');
+            let note = '';
+            if (plan.length > limit) {
+              plan = plan.slice(0, limit);
+              note = '\n\n_Plan truncated. The full plan is in the run summary._';
+            }
+            const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const body = [
+              marker,
+              `### Terraform plan: ${process.env.PLAN_COUNTS}`,
+              process.env.HAS_CHANGES === 'true' ? '' : '_No changes._',
+              '<details><summary>Show plan</summary>',
+              '',
+              '```',
+              plan,
+              '```',
+              '</details>',
+              note,
+              '',
+              `Commit ${context.sha.slice(0, 7)} · [run](${run})`,
+            ].join('\n');
+            const { owner, repo } = context.repo;
+            const issue_number = context.issue.number;
+            const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number, per_page: 100 });
+            const existing = comments.find(c => c.user.type === 'Bot' && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });
+            } else {
+              await github.rest.issues.createComment({ owner, repo, issue_number, body });
+            }
+
+      - name: Upload the plan for apply
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.plan.outputs.has_changes == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tfplan-${{ github.run_id }}
+          path: infra/tfplan
+          # Plan files can contain sensitive values: keep them as briefly as possible.
+          retention-days: 1
+          if-no-files-found: error
+
+  apply:
+    name: apply
+    needs: plan
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.plan.outputs.has_changes == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    # The required reviewer approves here, after reading the plan in the plan job's summary.
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: infra
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Assume the apply role with OIDC
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.APPLY_ROLE_ARN }}
+          role-session-name: gh-apply-${{ github.run_id }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Download the reviewed plan
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tfplan-${{ github.run_id }}
+          path: infra
+
+      - name: terraform init
+        env:
+          TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+          TF_LOCK_TABLE: ${{ vars.TF_LOCK_TABLE }}
+        run: >-
+          terraform init -input=false
+          -backend-config="bucket=${TF_STATE_BUCKET}"
+          -backend-config="dynamodb_table=${TF_LOCK_TABLE}"
+
+      - name: terraform apply (the saved plan, nothing else)
+        run: terraform apply -input=false -no-color tfplan
+
+      - name: Show the app URL
+        run: |
+          set -euo pipefail
+          url=$(terraform output -raw app_url)
+          {
+            echo "## Applied"
+            echo
+            echo "App URL: ${url}"
+            echo
+            echo "The target may take 2-3 minutes to pass health checks after a new instance boots."
+          } >> "$GITHUB_STEP_SUMMARY"
