@@ -1,0 +1,47 @@
+#!/bin/bash
+# Serves a static page with python3's built-in HTTP server as an unprivileged
+# systemd DynamicUser. Nothing is installed and no secrets are used.
+set -euo pipefail
+
+IMDS=http://169.254.169.254/latest
+TOKEN=$(curl -sS -X PUT "$IMDS/api/token" -H "X-aws-ec2-metadata-token-ttl-seconds: 300")
+INSTANCE_ID=$(curl -sS -H "X-aws-ec2-metadata-token: $TOKEN" "$IMDS/meta-data/instance-id")
+AZ=$(curl -sS -H "X-aws-ec2-metadata-token: $TOKEN" "$IMDS/meta-data/placement/availability-zone")
+
+install -d -m 0755 /opt/app
+cat > /opt/app/index.html <<HTML
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>${name}</title></head>
+<body>
+  <h1>${name}</h1>
+  <p>Instance ID: <strong>$INSTANCE_ID</strong></p>
+  <p>Availability zone: <strong>$AZ</strong></p>
+</body>
+</html>
+HTML
+chmod 0644 /opt/app/index.html
+
+cat > /etc/systemd/system/web.service <<'UNIT'
+[Unit]
+Description=${name} static web page
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+DynamicUser=yes
+WorkingDirectory=/opt/app
+ExecStart=/usr/bin/python3 -m http.server ${app_port} --directory /opt/app
+Restart=always
+RestartSec=2
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+systemctl daemon-reload
+systemctl enable --now web.service

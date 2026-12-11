@@ -53,6 +53,18 @@ git add backend.tf && git commit -m "Store bootstrap state in S3"
 
 The state lands at `bootstrap/terraform.tfstate`. Neither CI role can read or write that key: only your admin role can. Its lock items are outside the CI roles' `LeadingKeys` scope too. `backend.tf` holds no account ID because the bucket and table names are passed at `init` time. On another machine, run the same `terraform init` with both `-backend-config` flags.
 
+### State encryption: SSE-KMS
+
+The backend blocks have no `encrypt = true`. That setting makes Terraform ask S3 for SSE-S3 (AES256) on every write, which overrides the bucket's default SSE-KMS. Without it, state objects get the bucket default (`aws:kms`).
+
+If you initialised `bootstrap/` before this change, re-initialise once. Nothing is moved; only the local backend settings change:
+
+```bash
+terraform init -reconfigure -backend-config=sandbox.s3.tfbackend   # sandbox.s3.tfbackend holds bucket and dynamodb_table (git-ignored)
+```
+
+The existing state object stays AES256 until the next bootstrap apply rewrites it with KMS.
+
 ## 4. Set the GitHub repository variables
 
 ```bash

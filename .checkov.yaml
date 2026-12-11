@@ -10,3 +10,15 @@ skip-check:
   - CKV_AWS_144  # State bucket cross-region replication: a single-region sandbox; versioning covers accidental overwrite or delete.
   - CKV2_AWS_62  # State bucket event notifications: nothing consumes them in this sandbox.
   - CKV_AWS_119  # Lock table customer managed KMS key: items hold only lock IDs and a state checksum, no state; the AWS managed key encrypts them.
+  # --- infra/: network ---
+  - CKV_AWS_338  # Flow log retention under 1 year: 30 days is enough for a sandbox and keeps CloudWatch cost down.
+  - CKV_AWS_158  # Flow log group customer managed KMS key: CloudWatch Logs already encrypts at rest; a CMK costs $1/month plus key policy work.
+  # --- infra/: web-service ---
+  - CKV_AWS_260  # Port 80 from 0.0.0.0/0: intended, only on the ALB's group, and narrowed by allowed_cidrs; the instance admits only the ALB.
+  - CKV_AWS_2    # HTTP-only listener: no domain or ACM certificate in the sandbox; setting certificate_arn adds HTTPS and redirects 80 to 443.
+  - CKV_AWS_378  # HTTP from ALB to target group: traffic stays inside the VPC on the app port; TLS to the instance is out of scope.
+  - CKV_AWS_91   # No ALB access logs: needs a log bucket and its policy; listed as a next step in the README.
+  - CKV2_AWS_28  # No WAF on the ALB: WAF costs about $5+/month per ACL; listed as a next step.
+  - CKV_AWS_150  # ALB deletion protection off: the sandbox is destroyed after each session; enable_deletion_protection turns it on.
+  - CKV_AWS_126  # No EC2 detailed monitoring: 1-minute metrics cost extra; 5-minute basic monitoring is enough here.
+  - CKV_AWS_135  # Not EBS-optimised: t2.micro does not support EBS optimisation.

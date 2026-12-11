@@ -7,8 +7,9 @@ This file explains what has been built so far, how it works, and exactly what **
 | Phase | Branch | PR contains | Status |
 | --- | --- | --- | --- |
 | 1 | `phase-1-bootstrap` | `bootstrap/`, `CLAUDE.md`, `.gitignore`, `.tflint.hcl`, `.checkov.yaml`, this file | Merged (PR #1) |
-| 1b | `phase-1-dynamodb-lock` | Lock Terraform at 1.8.0; DynamoDB lock table instead of S3 locking | **Built, ready for you** |
-| 2 | `phase-2-infra` | `infra/` stack, `network` and `web-service` modules, tests | Next, after Phase 1 is merged and applied |
+| 1b | `phase-1-dynamodb-lock` | Lock Terraform at 1.8.0; DynamoDB lock table instead of S3 locking | Merged (PR #2) |
+| 1c | `bootstrap-remote-state` | `bootstrap/backend.tf`: bootstrap state in S3 | Merged (PR #3); bootstrap applied |
+| 2 | `phase-2-infra` | `infra/` stack, `network` and `web-service` modules, tests; state uses SSE-KMS | **Built, ready for you** |
 | 3 | `phase-3-actions` | `.github/workflows/terraform.yml`, `destroy.yml`, `dependabot.yml` | Later |
 | 4 | `phase-4-readme` | Top-level `README.md` and handover | Later |
 
