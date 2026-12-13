@@ -40,6 +40,20 @@ variable "github_repository" {
   }
 }
 
+variable "github_ids" {
+  description = "Numeric GitHub IDs of the owner and repository. GitHub now sends OIDC subjects as repo:OWNER@OWNER_ID/REPO@REPO_ID:..., so the trust policies must include them. Leave null only for the older repo:OWNER/REPO:... format. Find them with: curl -s https://api.github.com/repos/OWNER/REPO (owner.id and id)."
+  type = object({
+    owner      = string
+    repository = string
+  })
+  default = null
+
+  validation {
+    condition     = var.github_ids == null || (can(regex("^[0-9]+$", var.github_ids.owner)) && can(regex("^[0-9]+$", var.github_ids.repository)))
+    error_message = "github_ids.owner and github_ids.repository must be numeric GitHub IDs."
+  }
+}
+
 variable "existing_oidc_provider_arn" {
   description = "ARN of an existing GitHub OIDC provider in this account. When set, it is reused instead of creating one (an account can only have one per URL)."
   type        = string

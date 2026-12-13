@@ -128,10 +128,12 @@ This section is updated with every phase. **Committed** files are in git; **loca
 
 | Job | GitHub puts this `sub` in its token | Trust policy that accepts it (`bootstrap/iam.tf`) |
 | --- | --- | --- |
-| `plan` on a pull request | `repo:lathar-maddy86/tf-test:pull_request` | `plan_trust` (first value) |
-| `plan` on `main` (push or manual run) | `repo:lathar-maddy86/tf-test:ref:refs/heads/main` | `plan_trust` (second value) |
-| `apply`, `destroy` (`environment: production`) | `repo:lathar-maddy86/tf-test:environment:production` | `apply_trust` (only value) |
+| `plan` on a pull request | `repo:lathar-maddy86@13904256/tf-test@1491819313:pull_request` | `plan_trust` (first value) |
+| `plan` on `main` (push or manual run) | `repo:lathar-maddy86@13904256/tf-test@1491819313:ref:refs/heads/main` | `plan_trust` (second value) |
+| `apply`, `destroy` (`environment: production`) | `repo:lathar-maddy86@13904256/tf-test@1491819313:environment:production` | `apply_trust` (only value) |
 | Anything else (other branches, tags, forks) | something else, or no token at all | **none**: `AssumeRoleWithWebIdentity` is refused |
+
+GitHub now writes the repository part as `OWNER@OWNER_ID/REPO@REPO_ID` (numeric IDs). That stops a deleted-and-recreated repo or a renamed account with the same name from matching the trust policy. The brief shows the older `repo:OWNER/REPO:...` form; bootstrap supports both through the `github_ids` variable.
 
 When a job declares `environment:`, GitHub puts the environment in the `sub` *instead of* the branch. That's why the apply job can't use the plan role, and nothing outside `production` can use the apply role.
 
@@ -248,9 +250,9 @@ The `sub` claim decides which role a job can use:
 
 | Where the job runs | Its `sub` | Role allowed |
 | --- | --- | --- |
-| A pull request | `repo:lathar-maddy86/tf-test:pull_request` | plan |
-| A push to `main` | `repo:lathar-maddy86/tf-test:ref:refs/heads/main` | plan |
-| A job with `environment: production` | `repo:lathar-maddy86/tf-test:environment:production` | apply |
+| A pull request | `repo:lathar-maddy86@13904256/tf-test@1491819313:pull_request` | plan |
+| A push to `main` | `repo:lathar-maddy86@13904256/tf-test@1491819313:ref:refs/heads/main` | plan |
+| A job with `environment: production` | `repo:lathar-maddy86@13904256/tf-test@1491819313:environment:production` | apply |
 | Any other branch, fork or tag | something else | **none** |
 
 The apply role can only be reached through the `production` environment, and you will make that environment need your approval (step 7). So nothing can change AWS without you clicking **Approve**.
@@ -451,7 +453,7 @@ Each phase starts from an up-to-date `main` on a new branch. Claude Code builds 
 
 | Symptom | Cause and fix |
 | --- | --- |
-| `Not authorized to perform sts:AssumeRoleWithWebIdentity` | The job's `sub` doesn't match the trust policy. Check the repo name in `bootstrap/terraform.tfvars`, that the environment is named exactly `production`, and that the run is on `main` or a PR |
+| `Not authorized to perform sts:AssumeRoleWithWebIdentity` | The job's `sub` doesn't match the trust policy. See the exact `sub` GitHub sent in CloudTrail: `aws cloudtrail lookup-events --lookup-attributes AttributeKey=EventName,AttributeValue=AssumeRoleWithWebIdentity` (field `userIdentity.userName`, a few minutes' delay). First hit in this repo: GitHub sent `repo:OWNER@ID/REPO@ID:...` while the roles expected `repo:OWNER/REPO:...`. Fixed by setting `github_ids` in `bootstrap/terraform.tfvars` and re-applying bootstrap. Also check the environment is named exactly `production` and the run is on `main` or a PR |
 | `Could not load credentials` / `role-to-assume` empty | A repository variable is missing or misspelt (`PLAN_ROLE_ARN`, `APPLY_ROLE_ARN`) |
 | `Invalid value for variable "account_id"` | `AWS_ACCOUNT_ID` variable missing |
 | `AccessDenied` on `s3:GetObject` / `dynamodb:PutItem` during `init` or `plan` | `TF_STATE_BUCKET` or `TF_LOCK_TABLE` doesn't match bootstrap's outputs |

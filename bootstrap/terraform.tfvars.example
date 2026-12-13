@@ -4,5 +4,12 @@ region            = "eu-west-2"
 project_name      = "pairing-demo"
 github_repository = "lathar-maddy86/tf-test"
 
+# Numeric IDs GitHub puts in the OIDC sub claim (owner.id and id from
+# https://api.github.com/repos/OWNER/REPO). Not secret.
+github_ids = {
+  owner      = "13904256"
+  repository = "1491819313"
+}
+
 # Uncomment if the account already has a GitHub OIDC provider:
 # existing_oidc_provider_arn = "arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com"

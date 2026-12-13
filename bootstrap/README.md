@@ -19,8 +19,10 @@ This repository is locked to **Terraform 1.8.0** (`required_version = "1.8.0"`, 
 ```bash
 cd bootstrap
 cp terraform.tfvars.example terraform.tfvars   # git-ignored
-# edit terraform.tfvars: account_id, github_repository (OWNER/REPO, exact)
+# edit terraform.tfvars: account_id, github_repository (OWNER/REPO, exact), github_ids
 ```
+
+`github_ids` holds the numeric owner and repository IDs, which GitHub now puts in the OIDC `sub` claim. They're public; get them with `curl -s https://api.github.com/repos/OWNER/REPO` (`owner.id` and `id`).
 
 If the account already has a GitHub OIDC provider (`aws iam list-open-id-connect-providers`), set `existing_oidc_provider_arn` to its ARN. An account can only have one provider per URL.
 
@@ -79,10 +81,12 @@ GitHub puts a `sub` claim in every OIDC token. The trust policies match it exact
 
 | Job runs on | Token `sub` | Role it can assume |
 | --- | --- | --- |
-| A pull request | `repo:OWNER/REPO:pull_request` | plan |
-| A push to `main` (no environment) | `repo:OWNER/REPO:ref:refs/heads/main` | plan |
-| A job with `environment: production` | `repo:OWNER/REPO:environment:production` | apply |
+| A pull request | `repo:OWNER@OWNER_ID/REPO@REPO_ID:pull_request` | plan |
+| A push to `main` (no environment) | `repo:OWNER@OWNER_ID/REPO@REPO_ID:ref:refs/heads/main` | plan |
+| A job with `environment: production` | `repo:OWNER@OWNER_ID/REPO@REPO_ID:environment:production` | apply |
 | Anything else (other branches, forks, tags) | something else | none |
+
+With `github_ids = null` the policies use the older `repo:OWNER/REPO:...` form instead. Repositories that still get that format can leave it unset.
 
 ## Apply role permissions
 

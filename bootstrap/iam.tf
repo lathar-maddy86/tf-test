@@ -23,8 +23,8 @@ data "aws_iam_policy_document" "plan_trust" {
       test     = "StringEquals"
       variable = "${local.oidc_url}:sub"
       values = [
-        "repo:${var.github_repository}:pull_request",
-        "repo:${var.github_repository}:ref:refs/heads/main",
+        "repo:${local.github_subject}:pull_request",
+        "repo:${local.github_subject}:ref:refs/heads/main",
       ]
     }
   }
@@ -107,7 +107,7 @@ data "aws_iam_policy_document" "apply_trust" {
     condition {
       test     = "StringEquals"
       variable = "${local.oidc_url}:sub"
-      values   = ["repo:${var.github_repository}:environment:${var.production_environment}"]
+      values   = ["repo:${local.github_subject}:environment:${var.production_environment}"]
     }
   }
 }
