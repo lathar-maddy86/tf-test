@@ -1,7 +1,13 @@
 locals {
   bucket_name = "${var.project_name}-tfstate-${var.account_id}"
   oidc_url    = "token.actions.githubusercontent.com"
-  lock_table  = "${var.project_name}-tflock"
+  # Repository part of the OIDC sub claim: OWNER@ID/REPO@ID when IDs are given, else OWNER/REPO.
+  github_subject = var.github_ids == null ? var.github_repository : format(
+    "%s@%s/%s@%s",
+    split("/", var.github_repository)[0], var.github_ids.owner,
+    split("/", var.github_repository)[1], var.github_ids.repository,
+  )
+  lock_table = "${var.project_name}-tflock"
   lock_items = [
     "${local.bucket_name}/${var.state_key}",
     "${local.bucket_name}/${var.state_key}-md5",

@@ -321,6 +321,51 @@ run "rejects_bad_account_id" {
   expect_failures = [var.account_id]
 }
 
+run "trust_uses_github_ids_when_given" {
+  command = plan
+
+  variables {
+    github_ids = {
+      owner      = "111"
+      repository = "222"
+    }
+  }
+
+  assert {
+    condition = toset(flatten([
+      for s in data.aws_iam_policy_document.plan_trust.statement : [
+        for c in s.condition : c.values if c.variable == "token.actions.githubusercontent.com:sub" && c.test == "StringEquals"
+      ]
+      ])) == toset([
+      "repo:example-owner@111/example-repo@222:pull_request",
+      "repo:example-owner@111/example-repo@222:ref:refs/heads/main",
+    ])
+    error_message = "With IDs, the plan role must trust OWNER@ID/REPO@ID subjects for pull requests and main."
+  }
+
+  assert {
+    condition = toset(flatten([
+      for s in data.aws_iam_policy_document.apply_trust.statement : [
+        for c in s.condition : c.values if c.variable == "token.actions.githubusercontent.com:sub" && c.test == "StringEquals"
+      ]
+    ])) == toset(["repo:example-owner@111/example-repo@222:environment:production"])
+    error_message = "With IDs, the apply role must trust only the production environment subject."
+  }
+}
+
+run "rejects_non_numeric_github_ids" {
+  command = plan
+
+  variables {
+    github_ids = {
+      owner      = "lathar"
+      repository = "222"
+    }
+  }
+
+  expect_failures = [var.github_ids]
+}
+
 run "rejects_bad_repository" {
   command = plan
 
