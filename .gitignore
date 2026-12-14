@@ -1,0 +1,6 @@
+# Logs
+crash.log
+
+# OS and editors
+.DS_Store
+.vscode/
