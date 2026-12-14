@@ -1,0 +1,65 @@
+name: terraform
+
+on:
+  pull_request:
+    paths:
+      - "infrastructure/**"
+      - "aws/**"
+      - ".tflint.hcl"
+      - ".github/workflows/terraform.yml"
+  push:
+    branches: [fresh-start]
+    paths:
+      - "infra/**"
+      - "aws/**"
+      - ".tflint.hcl"
+      - ".github/workflows/terraform.yml"
+
+permissions: write-all
+
+jobs:
+  checks:
+    name: checks (${{ matrix.dir }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        dir: [infra, aws]
+    defaults:
+      run:
+        working-directory: ${{ matrix.directory }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: hashicorp/setup-terraform@v9
+        with:
+          terraform_version: 1.8.0
+          terraform_wrapper: false
+
+      # Carry on after a formatting failure so the other checks still report.
+      - name: Format
+        run: terraform fmt -check -recursive
+        continue-on-error: true
+
+      - name: Init
+          run: terraform init -backend=false -input=false
+
+      - name: Validate
+        run: terraform validate
+
+      - uses: terraform-linters/setup-tflint@v6
+        with:
+          tflint_version: v0.66.0
+
+      - name: TFLint
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          tflint --init --config "$GITHUB_WORKSPACE/.tflint.hcl"
+          tflint --recursive --config "$GITHUB_WORKSPACE/.tflint.hcl"
+
+      - name: Fail if formatting is wrong
+        if: steps.fmt.outcome == 'failure'
+        run: |
+          echo "Run terraform fmt -recursive and commit the result."
+          exit 1
