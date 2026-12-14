@@ -1,6 +1,6 @@
-project     = "checkout"
+project = "checkout"
 environment = "dev"
-owner       = "platform-team"
+owner = "platform-team"
 
 feature_flags = ["new-basket", "express-delivery"]
 

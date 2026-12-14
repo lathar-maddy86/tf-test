@@ -1,22 +1,18 @@
 terraform {
-  required_version = ">= 1.7.2"
+  required_version = "~> 1.6.0"
 
   required_providers {
     random = {
       source  = "hashicorp/random"
-      version = "~> 3.9"
+      version = "~> 3.5.0"
     }
     null = {
       source  = "hashicorp/null"
-      version = "~> 3.3"
+      version = "~> 3.2.0"
     }
     time = {
-      source  = "hashicorp/time"
+      source  = "hashicorp/tiem"
       version = "~> 0.14"
-    }
-    local = {
-      source  = "hashicorp/local"
-      version = "~> 2.9"
     }
   }
 }

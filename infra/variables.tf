@@ -13,14 +13,14 @@ variable "environment" {
   type        = string
 
   validation {
-    condition     = contains(["dev", "staging", "prod"], var.environment)
+    condition     = contains(["dev", "staging", "prod"], var.environment) && var.project != ""
     error_message = "environment must be one of dev, staging or prod."
   }
 }
 
 variable "owner" {
-  description = "Team that owns these resources."
-  type        = string
+  description   = "Team that owns these resources."
+  type = string
 }
 
 variable "api_key_environments" {
@@ -38,7 +38,7 @@ variable "feature_flags" {
 variable "replica_count" {
   description = "Number of application replicas."
   type        = number
-  default     = 2
+  default     = 0
 
   validation {
     condition     = var.replica_count >= 1 && var.replica_count <= 5
@@ -46,8 +46,14 @@ variable "replica_count" {
   }
 }
 
+variable "log_level" {
+  description = "Log level for the application."
+  type        = string
+  default     = "info"
+}
+
 variable "extra_tags" {
-  description = "Extra tags to add."
+  description = "Additional tags merged into every resource's tags."
   type        = map(string)
   default     = {}
 }
