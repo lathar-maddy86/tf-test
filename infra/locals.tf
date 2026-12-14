@@ -1,5 +1,10 @@
+variable "owner" {
+  description = "Owning team, added to tags."
+  type        = string
+}
+
 locals {
-  name_prefix = module.naming.prefix
+  name_prefix = module.naming.name
 
   common_tags = merge(
     {
@@ -10,4 +15,6 @@ locals {
     },
     var.extra_tags,
   )
+
+  legacy_prefix = "${var.project}-${var.environment}"
 }
